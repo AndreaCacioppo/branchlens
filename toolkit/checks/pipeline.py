@@ -47,7 +47,10 @@ GATE = os.path.join(TOOLKIT_DIR, "checks", "gate.py")
 WORKFLOW = os.path.join("checks", "review", "review-diff.js")
 REVIEW_TIMEOUT = int(os.environ.get("PREFLIGHT_REVIEW_TIMEOUT", "3600"))
 
-# the tools the headless session and its agents may use without asking
+# the tools the headless session and its agents may use without asking.
+# Bash is needed: the workflow's mechanical agents run verdict.py
+# (merge-review, review-state, confirm-review, distrust-review) through it,
+# and without it the review could never be merged or confirmed.
 REVIEW_TOOLS = "Workflow,Bash,Read,Grep,Glob"
 
 # (key in the workflow's "models" argument, environment variable)
@@ -149,12 +152,18 @@ def run_review(repo, run_dir, feed_path, models):
     environment = dict(os.environ)
     environment["CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"] = str(
         REVIEW_TIMEOUT * 1000)
+    # Without this every agent inherits the user's "advisorModel" setting: a
+    # second model that rereads the whole conversation, uncached, at each call.
+    environment["CLAUDE_CODE_DISABLE_ADVISOR_TOOL"] = "1"
     timed_out = False
     with open(log_path, "w", encoding="utf-8") as log:
         # cwd: the toolkit, so the session may read the workflow script
         running_child = subprocess.Popen(
             ["claude", "-p", prompt, "--output-format", "json",
-             "--allowedTools", REVIEW_TOOLS],
+             "--allowedTools", REVIEW_TOOLS,
+             # none of the user's MCP servers (mail, calendar...): the
+             # agents read code that may try to misuse them
+             "--strict-mcp-config"],
             cwd=TOOLKIT_DIR, env=environment, stdout=log,
             stderr=subprocess.STDOUT, start_new_session=True)
         try:
@@ -202,6 +211,17 @@ def read_session(run_dir):
         if isinstance(parsed, dict):
             result = parsed
     return result, other_lines
+
+
+def cost_text(run_dir):
+    """What the review cost, as the session reports it (" · cost $8.25"), or
+    "" when it does not say. On a subscription it is the API-equivalent
+    price."""
+    session, _other_lines = read_session(run_dir)
+    cost = (session or {}).get("total_cost_usd")
+    if not isinstance(cost, (int, float)):
+        return ""
+    return " · cost $%.2f" % cost
 
 
 def short_text(text):
@@ -363,7 +383,7 @@ def main(argv):
         line, code, problem = review_decision(run_dir, claude_code,
                                               timed_out)
         # the viewer keeps only a phase's latest detail: repeat the models
-        models_detail = " · models " + models_text(models)
+        models_detail = " · models " + models_text(models) + cost_text(run_dir)
         if problem is None:
             feed.phase(feed_path, "review", "done",
                        PIPELINE_WORDS[code] + models_detail)
@@ -376,6 +396,8 @@ def main(argv):
             feed.phase(feed_path, "verdict", "done", PIPELINE_WORDS[code])
         feed.verdict(feed_path, line, PIPELINE_WORDS[code])
         print("\n" + line, flush=True)
+        if cost_text(run_dir):
+            print("review" + cost_text(run_dir), flush=True)
         print("report in: %s" % run_dir, flush=True)
         return code
     except KeyboardInterrupt:

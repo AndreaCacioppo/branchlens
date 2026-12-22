@@ -3,12 +3,25 @@ real gate run on them."""
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 
 TOOLKIT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GATE = os.path.join(TOOLKIT_DIR, "checks", "gate.py")
+
+
+def sandbox_exec_works():
+    """True when sandbox-exec can apply a profile here. Inside another
+    sandbox (a sandboxed Claude Code session) it cannot nest and exits 71,
+    so the tests of PREFLIGHT_SANDBOX=1 would prove nothing."""
+    if sys.platform != "darwin" or shutil.which("sandbox-exec") is None:
+        return False
+    result = subprocess.run(
+        ["sandbox-exec", "-p", "(version 1)(allow default)", "/usr/bin/true"],
+        capture_output=True)
+    return result.returncode == 0
 
 
 def git(repo, *args):
@@ -41,6 +54,45 @@ def make_repo(main_files, change):
     git(repo, "add", "-A")
     git(repo, "commit", "-qm", "feature")
     return repo
+
+
+def row_story(rows, area, run_dir=None):
+    """A failure message for one row: its status, reason and outcome, and,
+    with run_dir, the last 20 lines of its evidence file (semgrep.log for a
+    Semgrep row that could not run)."""
+    if area not in rows:
+        return "no row %r; the rows are: %s" % (area, ", ".join(sorted(rows)))
+    row = rows[area]
+    text = "%s: %s; reason: %s; outcome: %s" % (
+        area, row["status"], row["reason"] or "-", row["outcome"] or "-")
+    evidence = row.get("evidence") or "-"
+    if run_dir and evidence != "-":
+        path = os.path.join(run_dir, evidence)
+        if os.path.isfile(path):
+            with open(path, encoding="utf-8", errors="replace") as f:
+                last_lines = f.read().splitlines()[-20:]
+            text += "\nlast lines of %s:\n%s" % (evidence,
+                                                 "\n".join(last_lines))
+    return text
+
+
+def rows_story(rows, run_dir=None):
+    """A failure message for a run that should have passed: every row that
+    is NOT POSSIBLE, PARTIAL or blocking, told by row_story."""
+    stories = []
+    for area in sorted(rows):
+        row = rows[area]
+        if row["status"] in ("NOT POSSIBLE", "PARTIAL") \
+                or row["blocking"] is True:
+            stories.append(row_story(rows, area, run_dir))
+    return "\n".join(stories) or "no row is NOT POSSIBLE, PARTIAL or blocking"
+
+
+def assert_status(rows, area, expected, run_dir=None):
+    """Asserts a row's status. When it fails, the message says why the row
+    has the status it has, instead of only that it differs."""
+    assert area in rows, row_story(rows, area, run_dir)
+    assert rows[area]["status"] == expected, row_story(rows, area, run_dir)
 
 
 def run_gate(repo, git_config=None, extra_args=(), gate=GATE, base="main",

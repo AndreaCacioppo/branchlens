@@ -4,3 +4,5 @@ node_modules/
 .m2/
 # Semgrep registry rules are licensed for internal use only: never commit them
 checks/semgrep-rules/vendored-*.yaml
+# the toolkit's own Python environment (see preflight.sh)
+.venv/

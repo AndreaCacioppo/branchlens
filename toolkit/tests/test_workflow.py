@@ -19,7 +19,8 @@ import tempfile
 
 import pytest
 
-from helpers import TOOLKIT_DIR, make_repo, run_gate, write
+from helpers import (TOOLKIT_DIR, assert_status, make_repo, rows_story,
+                     run_gate, write)
 
 HARNESS = os.path.join(TOOLKIT_DIR, "tests", "workflow_harness.mjs")
 
@@ -55,8 +56,9 @@ def feature_change(repo):
 @pytest.fixture(scope="module")
 def gate_run():
     repo = make_repo({"notes/__init__.py": ""}, feature_change)
-    code, _rows, run_dir = run_gate(repo)
-    assert code == 0, "the fixture change should pass the mechanical gate"
+    code, rows, run_dir = run_gate(repo)
+    assert code == 0, ("the fixture change should pass the mechanical "
+                       "gate:\n" + rows_story(rows, run_dir))
     return repo, run_dir
 
 
@@ -226,8 +228,9 @@ def test_a_blocking_and_incomplete_review_names_what_was_not_covered(
     assert "blocking" not in incomplete
     areas = {area["area"]: area
              for area in read_json(output["run_dir"], "verdict.json")["areas"]}
+    assert_status(areas, "Diff review coverage", "NOT POSSIBLE",
+                  output["run_dir"])
     coverage = areas["Diff review coverage"]
-    assert coverage["status"] == "NOT POSSIBLE"
     assert coverage["reason"] == incomplete
 
 
@@ -615,7 +618,7 @@ def test_the_dead_code_reviewers_run_beside_the_checklist_reviewers(
     assert not any(call.startswith("rev:REV-11") or call.startswith("rev:REV-12")
                    for call in calls)
     rows = area_rows(output["run_dir"])
-    assert rows["REV-11"]["status"] == "TESTED"
+    assert_status(rows, "REV-11", "TESTED", output["run_dir"])
     assert rows["REV-11"]["scope"] == \
         "6 of 6 changed code files, 3 symbols examined"
     assert rows["REV-11"]["outcome"] == "CLEAN"
@@ -661,8 +664,9 @@ def test_a_low_dead_code_finding_is_advisory(gate_run):
         text = f.read()
     assert ("REVIEW: advisory, dead or redundant code (low, not verified, "
             "does not block): REV-12 notes/web.py:5 (leftover)") in text
+    assert_status(area_rows(output["run_dir"]), "REV-12", "TESTED",
+                  output["run_dir"])
     row = area_rows(output["run_dir"])["REV-12"]
-    assert row["status"] == "TESTED"
     assert row["blocking"] is False
     assert row["outcome"] == "1 finding(s) (non-blocking)"
 
@@ -710,8 +714,9 @@ def test_dead_code_is_verified_after_every_security_finding(gate_run):
 
 def test_a_dead_code_reviewer_that_hits_the_bound_is_partial(gate_run):
     output = run_workflow(gate_run, "ablation-partial")
+    assert_status(area_rows(output["run_dir"]), "REV-11", "PARTIAL",
+                  output["run_dir"])
     row = area_rows(output["run_dir"])["REV-11"]
-    assert row["status"] == "PARTIAL"
     assert row["reason"] == "stopped at the bound of 40 symbols"
     assert row["outcome"] == "no findings in the part examined"
     # best effort: the verdict stays green and says so
@@ -724,8 +729,9 @@ def test_a_dead_code_reviewer_that_fails_is_not_possible(gate_run):
     output = run_workflow(gate_run, "ablation-dies")
     calls = output["calls"]
     assert "abl:REV-11 (sonnet) [sonnet]" in calls
+    assert_status(area_rows(output["run_dir"]), "REV-11", "NOT POSSIBLE",
+                  output["run_dir"])
     row = area_rows(output["run_dir"])["REV-11"]
-    assert row["status"] == "NOT POSSIBLE"
     assert row["reason"] == "the reviewer for this entry did not answer"
     result = output["result"]
     assert result["dead_code"]["failed"] == ["REV-11"]
@@ -794,8 +800,9 @@ def docs_change(repo):
 @pytest.fixture(scope="module")
 def docs_gate_run():
     repo = make_repo({"notes/__init__.py": ""}, docs_change)
-    code, _rows, run_dir = run_gate(repo)
-    assert code == 0, "a documentation change should pass the gate"
+    code, rows, run_dir = run_gate(repo)
+    assert code == 0, ("a documentation change should pass the gate:\n"
+                       + rows_story(rows, run_dir))
     return repo, run_dir
 
 
@@ -808,7 +815,7 @@ def test_a_documentation_only_diff_has_no_dead_code_rows_to_fill(
     assert not any(call.startswith("abl:") for call in output["calls"])
     rows = area_rows(output["run_dir"])
     for entry_id in ("REV-11", "REV-12"):
-        assert rows[entry_id]["status"] == "NOT POSSIBLE"
+        assert_status(rows, entry_id, "NOT POSSIBLE", output["run_dir"])
         assert rows[entry_id]["reason"] == \
             "no changed code file in the scope: nothing to examine"
         assert rows[entry_id]["outcome"] != "CLEAN"

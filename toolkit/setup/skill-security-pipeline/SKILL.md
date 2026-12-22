@@ -104,7 +104,14 @@ softening it:
     with no remote). Ask the user for the base to compare against.
   - "Toolkit integrity": toolkit files changed while the run was going.
     Run it again.
+  - "Java coverage floor": nothing Java was built or tested (a sandboxed
+    session, `mvn` absent, a build that broke before compiling). Run the
+    gate from a terminal, or fix the reason the row gives.
 - `4`: wrong usage. Fix the invocation; do not work around it.
+- Any other code (a kill gives 137): final verdict **INCONCLUSIVE**. The
+  gate did not finish; say so, show the last lines of its output, and stop.
+  The same holds for an exit 1 with no `PREFLIGHT:` bottom line (a Python
+  traceback): the gate crashed, it found nothing.
 
 After exit 1 or 2, the review can still run as an audit if the user asks.
 Say that it can only add findings and cannot turn the verdict green: the

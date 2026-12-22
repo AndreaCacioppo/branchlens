@@ -146,6 +146,10 @@ REQUIRED_CORE_AREAS = (
 # "Code without scanner rules" is here too: it names changed code no local
 # Semgrep rule examined, which the checklist reviewers of the LLM review
 # are asked to read.
+#
+# When the three Maven rows are all NOT POSSIBLE, or Maven's output shows a
+# sandboxed session, the gate adds a "Java coverage floor" NOT POSSIBLE row,
+# which is outside this tier and so vetoes.
 BEST_EFFORT_AREAS = (
     "Backend build (Maven)",
     "Backend tests (Surefire)",
@@ -204,6 +208,7 @@ AREA_ORDER = (
     "Backend build (Maven)",
     "Backend tests (Surefire)",
     "Java security tests",
+    "Java coverage floor",
     "Python tests (pytest)",
     "Python security tests",
     "Security tests in the diff",

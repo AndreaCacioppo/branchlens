@@ -25,8 +25,12 @@ run:
 baseline:
 	@./preflight.sh baseline
 
+# The toolkit's .venv when it exists (as preflight.sh does), else python3.
+# $(wildcard X) is X when that file exists and empty otherwise.
+PYTHON := $(if $(wildcard .venv/bin/python3),.venv/bin/python3,python3)
+
 test:
-	@python3 -m pytest tests/ -q
+	@$(PYTHON) -m pytest tests/ -q
 
 # The workflow goes to ~/.claude/workflows so the skill can start it by name.
 SKILLS_DIR ?= $(HOME)/.claude/skills

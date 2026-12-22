@@ -10,7 +10,8 @@ import tempfile
 
 import pytest
 
-from helpers import TOOLKIT_DIR, git, make_repo, run_gate, write
+from helpers import (TOOLKIT_DIR, assert_status, git, make_repo,
+                     run_gate, sandbox_exec_works, write)
 
 FAKE_AWS_KEY = "AKIA" + "Z" * 16
 PICKLE_SINK = ("import pickle\n\n\ndef load(data):\n"
@@ -44,9 +45,9 @@ def test_an_empty_diff_is_not_a_pass():
     write(repo, "app.py", PICKLE_SINK)
     git(repo, "add", "-A")
     git(repo, "commit", "-qm", "only commit")
-    code, rows, _run_dir = run_gate(repo, base=None)
-    assert rows[SEMGREP]["status"] == "NOT POSSIBLE"
-    assert rows[SECRETS]["status"] == "NOT POSSIBLE"
+    code, rows, run_dir = run_gate(repo, base=None)
+    assert_status(rows, SEMGREP, "NOT POSSIBLE", run_dir)
+    assert_status(rows, SECRETS, "NOT POSSIBLE", run_dir)
     assert code == 2
 
 
@@ -89,8 +90,8 @@ def test_uncommitted_work_makes_the_run_inconclusive():
         write(repo, "lib/util.py", "def add(a, b):\n    return a + b\n")
     repo = make_repo({}, change)
     write(repo, "lib/new.py", PICKLE_SINK)  # untracked
-    code, rows, _run_dir = run_gate(repo)
-    assert rows[UNCOMMITTED]["status"] == "NOT POSSIBLE"
+    code, rows, run_dir = run_gate(repo)
+    assert_status(rows, UNCOMMITTED, "NOT POSSIBLE", run_dir)
     assert code == 2
 
 
@@ -114,7 +115,7 @@ def test_worktree_mode_judges_uncommitted_work_without_touching_git():
     objects_before = object_files(repo)
     code, rows, run_dir = run_gate(repo, extra_args=["--worktree"])
     assert rows[SEMGREP]["blocking"] is True        # the untracked sink
-    assert rows[UNCOMMITTED]["status"] == "TESTED"
+    assert_status(rows, UNCOMMITTED, "TESTED", run_dir)
     assert rows["Gate self-check (read-only)"]["blocking"] is False
     assert code == 1
     status_after = subprocess.run(
@@ -135,9 +136,11 @@ def copy_toolkit():
     return copy
 
 
-@pytest.mark.skipif(sys.platform != "darwin"
-                    or shutil.which("sandbox-exec") is None,
-                    reason="the sandbox is macOS-only")
+# inside another sandbox the repository's tests never run, and the toolkit
+# would stay untouched whatever the gate does
+@pytest.mark.skipif(not sandbox_exec_works(),
+                    reason="sandbox-exec cannot apply a profile here (not "
+                    "macOS, or already inside a sandbox)")
 def test_the_sandbox_keeps_the_tests_away_from_the_toolkit():
     toolkit = copy_toolkit()
     target = os.path.join(toolkit, "checks", "verdict.py")
@@ -188,8 +191,8 @@ def test_collecting_no_tests_from_existing_test_files_is_not_n_a():
               "collect_ignore = ['tests/test_security_admin.py']\n")
     repo = make_repo({"tests/test_security_admin.py":
                       "def test_admin():\n    assert True\n"}, change)
-    code, rows, _run_dir = run_gate(repo)
-    assert rows[PYTEST]["status"] == "NOT POSSIBLE"
+    code, rows, run_dir = run_gate(repo)
+    assert_status(rows, PYTEST, "NOT POSSIBLE", run_dir)
 
 
 SECURITY_TEST = "def test_admin_only():\n    assert is_admin('bob') is False\n"
@@ -214,8 +217,8 @@ def test_a_security_test_that_never_ran_is_named():
     conftest = ("collect_ignore = [\n"
                 "    'tests/test_security_admin.py',\n"
                 "]\n")
-    code, rows, _run_dir = run_gate(security_fixture(conftest))
-    assert rows["Python security tests"]["status"] == "NOT POSSIBLE"
+    code, rows, run_dir = run_gate(security_fixture(conftest))
+    assert_status(rows, "Python security tests", "NOT POSSIBLE", run_dir)
     assert "test_security_admin" in rows["Python security tests"]["reason"]
 
 
@@ -224,7 +227,7 @@ def test_a_security_test_skipped_at_import_is_not_never_ran():
         write(repo, "tests/test_security_admin.py",
               "import pytest\npytest.importorskip('module_that_is_absent')\n"
               "\n\ndef test_admin():\n    assert True\n")
-    code, rows, _run_dir = run_gate(make_repo(
+    code, rows, run_dir = run_gate(make_repo(
         {"tests/test_security_admin.py": "def test_admin():\n    assert True\n"},
         change))
-    assert rows["Python security tests"]["status"] == "TESTED"
+    assert_status(rows, "Python security tests", "TESTED", run_dir)

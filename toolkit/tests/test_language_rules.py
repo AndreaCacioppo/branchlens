@@ -15,7 +15,8 @@ import tempfile
 
 import pytest
 
-from helpers import TOOLKIT_DIR, make_repo, run_gate, write
+from helpers import (TOOLKIT_DIR, assert_status, make_repo, rows_story,
+                     run_gate, write)
 
 RULES = os.path.join(TOOLKIT_DIR, "checks", "semgrep-rules")
 NEW_RULE_FILES = ("shell.yaml", "dockerfile.yaml", "github-actions.yaml",
@@ -153,7 +154,7 @@ SHELL_VULNERABLE = {
         "export AWS_%s_ACCESS_KEY=abcd1234efgh5678" % SEC_NAME,
         # a switch word at the start of a longer value is still a value
         "API_TOKEN=nonesuch1234",
-        "USER_TOKEN='true-value-99'")),
+        "USER_%s='true-value-99'" % "TOKEN")),
 }
 
 # the block conda init writes into a job script or ~/.bashrc
@@ -594,10 +595,10 @@ def test_scripts_and_dockerfiles_named_any_way_reach_their_rules():
               '    Runtime.getRuntime().exec("ls " + dir)\n}\n')
     code, rows, run_dir = run_gate(make_repo({"jobs/old.sbatch": old_job},
                                              change))
-    assert code == 1
-    assert rows[SEMGREP]["status"] == "TESTED"
+    assert code == 1, rows_story(rows, run_dir)
+    assert_status(rows, SEMGREP, "TESTED", run_dir)
     assert rows[SEMGREP]["scope"] == "10 code files"
-    assert rows[UNCOVERED]["status"] == "NOT APPLICABLE"
+    assert_status(rows, UNCOVERED, "NOT APPLICABLE", run_dir)
     found = set(new_findings(run_dir))
     for path, rule in (
             ("jobs/train.sbatch", "shell-eval-of-variable"),
@@ -622,14 +623,14 @@ def test_a_script_semgrep_cannot_fully_parse_is_a_caveat_not_a_veto():
         write(repo, "tools/list.zsh", "print -l ${(j:,:)names}\n")
         write(repo, "charts/app/templates/deploy.yaml",
               "a: {{ .Values.x }}\n  b: [\n")
-    code, rows, _run_dir = run_gate(make_repo({}, change))
-    assert code == 0
+    code, rows, run_dir = run_gate(make_repo({}, change))
+    assert code == 0, rows_story(rows, run_dir)
+    assert_status(rows, SEMGREP, "TESTED", run_dir)
     semgrep = rows[SEMGREP]
-    assert semgrep["status"] == "TESTED"
     assert semgrep["scope"] == "1 code files"
     assert "1 file(s) not fully scanned" in semgrep["outcome"]
+    assert_status(rows, UNCOVERED, "PARTIAL", run_dir)
     uncovered = rows[UNCOVERED]
-    assert uncovered["status"] == "PARTIAL"
     assert uncovered["scope"] == "0 of 2 code files"
     assert "tools/list.zsh (Shell): semgrep could not parse all of it" \
         in uncovered["reason"]
@@ -650,12 +651,12 @@ def test_a_script_that_is_not_utf8_is_a_caveat():
         write(repo, "jobs/run.sh", b"#!/bin/bash\n# caf\xe9\necho ok\n")
         write(repo, "jobs/ok.sh", "#!/bin/bash\necho ok\n")
         write(repo, ".github/workflows/ci.yml", workflow)
-    code, rows, _run_dir = run_gate(make_repo({}, change))
-    assert code == 0
+    code, rows, run_dir = run_gate(make_repo({}, change))
+    assert code == 0, rows_story(rows, run_dir)
     assert rows[SEMGREP]["scope"] == "3 code files"
     assert "1 file(s) not fully scanned" in rows[SEMGREP]["outcome"]
+    assert_status(rows, UNCOVERED, "PARTIAL", run_dir)
     uncovered = rows[UNCOVERED]
-    assert uncovered["status"] == "PARTIAL"
     assert uncovered["scope"] == "2 of 3 code files"
     assert uncovered["reason"] == (
         "Semgrep rules applied only in part to: jobs/run.sh (Shell): not "

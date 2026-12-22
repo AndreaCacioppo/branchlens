@@ -208,10 +208,13 @@ def test_the_review_session_gets_the_raised_background_ceiling(
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
     recorded = tmp_path / "ceiling.txt"
+    pinned = tmp_path / "pinned.txt"
     fake_claude = fake_bin / "claude"
     fake_claude.write_text(
         "#!/bin/sh\nprintf '%s' \"$CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS\" > "
-        + str(recorded) + "\n")
+        + str(recorded)
+        + "\necho \"$CLAUDE_CODE_DISABLE_ADVISOR_TOOL $*\" > " + str(pinned)
+        + "\n")
     fake_claude.chmod(0o755)
     monkeypatch.setenv("PATH", str(fake_bin) + os.pathsep
                        + os.environ.get("PATH", ""))
@@ -222,6 +225,16 @@ def test_the_review_session_gets_the_raised_background_ceiling(
                                           DEFAULT_MODELS)
     assert (code, timed_out) == (0, False)
     assert recorded.read_text() == str(pipeline.REVIEW_TIMEOUT * 1000)
+    # the user's advisor model and MCP servers stay out of the review
+    assert pinned.read_text().startswith("1 ")
+    assert "--strict-mcp-config" in pinned.read_text()
+
+
+def test_the_cost_of_the_review_is_shown_when_the_session_reports_it():
+    session = '{"type": "result", "result": "DONE", "total_cost_usd": 8.2512}'
+    assert pipeline.cost_text(fake_run(session_lines=[session])) \
+        == " · cost $8.25"
+    assert pipeline.cost_text(fake_run(session_lines=[])) == ""
 
 
 DEFAULT_MODELS = {"mechanical": "sonnet", "analysis": "opus",

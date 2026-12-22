@@ -16,7 +16,7 @@ import tempfile
 
 import pytest
 
-from helpers import GATE, git, make_repo, write
+from helpers import GATE, assert_status, git, make_repo, write
 from helpers import run_gate as run_gate_with_dir
 
 # A sink the local semgrep rules flag (checks/semgrep-rules).
@@ -47,8 +47,8 @@ SECURITY_TESTS = "Security tests in the diff"
 def test_clean_change_passes():
     def change(repo):
         write(repo, "lib/util.py", "def add(a, b):\n    return a + b\n")
-    code, rows = run_gate(make_repo({}, change))
-    assert rows[SEMGREP]["status"] == "TESTED"
+    code, rows, run_dir = run_gate_with_dir(make_repo({}, change))
+    assert_status(rows, SEMGREP, "TESTED", run_dir)
     assert code == 0
 
 
@@ -56,8 +56,8 @@ def test_file_under_tests_is_scanned():
     # semgrep's built-in ignore list skips tests/
     def change(repo):
         write(repo, "tests/test_loader.py", PICKLE_SINK)
-    code, rows = run_gate(make_repo({}, change))
-    assert rows[SEMGREP]["status"] == "TESTED"
+    code, rows, run_dir = run_gate_with_dir(make_repo({}, change))
+    assert_status(rows, SEMGREP, "TESTED", run_dir)
     assert rows[SEMGREP]["blocking"] is True
     assert code == 1
 
@@ -65,8 +65,8 @@ def test_file_under_tests_is_scanned():
 def test_file_under_vendor_is_scanned():
     def change(repo):
         write(repo, "vendor/loader.py", PICKLE_SINK)
-    code, rows = run_gate(make_repo({}, change))
-    assert rows[SEMGREP]["status"] == "TESTED"
+    code, rows, run_dir = run_gate_with_dir(make_repo({}, change))
+    assert_status(rows, SEMGREP, "TESTED", run_dir)
     assert rows[SEMGREP]["blocking"] is True
 
 
@@ -76,8 +76,9 @@ def test_renamed_file_keeps_its_old_findings_old():
     def change(repo):
         git(repo, "mv", "lib/loader.py", "lib/loading.py")
         write(repo, "lib/loading.py", "# renamed\n" + PICKLE_SINK)
-    code, rows = run_gate(make_repo({"lib/loader.py": PICKLE_SINK}, change))
-    assert rows[SEMGREP]["status"] == "TESTED"
+    code, rows, run_dir = run_gate_with_dir(
+        make_repo({"lib/loader.py": PICKLE_SINK}, change))
+    assert_status(rows, SEMGREP, "TESTED", run_dir)
     assert rows[SEMGREP]["blocking"] is False
     assert code == 0
 
@@ -176,8 +177,8 @@ def test_bandit_reads_files_under_dot_github():
         write(repo, ".github/scripts/deploy.py",
               "import subprocess\n\n\ndef go(cmd):\n"
               "    subprocess.call(cmd, shell=True)\n")
-    code, rows = run_gate(make_repo({}, change))
-    assert rows[BANDIT]["status"] == "TESTED"
+    code, rows, run_dir = run_gate_with_dir(make_repo({}, change))
+    assert_status(rows, BANDIT, "TESTED", run_dir)
     assert rows[BANDIT]["blocking"] is True
 
 
@@ -206,8 +207,8 @@ def test_binary_file_does_not_break_the_scan():
     def change(repo):
         write(repo, "assets/logo.bin", bytes(range(256)) * 8)
         write(repo, "lib/util.py", "def add(a, b):\n    return a + b\n")
-    code, rows = run_gate(make_repo({}, change))
-    assert rows[SEMGREP]["status"] == "TESTED"
+    code, rows, run_dir = run_gate_with_dir(make_repo({}, change))
+    assert_status(rows, SEMGREP, "TESTED", run_dir)
     assert code == 0
 
 
@@ -260,8 +261,8 @@ def test_http_hygiene_warnings_are_counted_as_low_findings():
         write(repo, "lib/fetch.py", HTTP_CLIENT)
     code, rows, run_dir = run_gate_with_dir(make_repo({}, change))
     assert code == 0
+    assert_status(rows, "Outbound HTTP in the diff", "TESTED", run_dir)
     http = rows["Outbound HTTP in the diff"]
-    assert http["status"] == "TESTED"
     assert http["blocking"] is False
     assert http["severity"] == "low"
     # the file without a delay, and the User-Agent

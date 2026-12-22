@@ -63,8 +63,14 @@ Phase 1 only. One command, one table, one exit code.
    - `2` INCONCLUSIVE: a required check could not run. Give the remedy the
      row names ("Uncommitted changes": commit or use --worktree; an empty
      diff: pass the base, or `empty-tree` on a first publish; "Toolkit
-     integrity": toolkit files changed during the run, run it again).
+     integrity": toolkit files changed during the run, run it again; "Java
+     coverage floor": nothing Java was built or tested, run the gate from a
+     terminal or fix the reason the row gives).
    - `4` usage error: fix the invocation, do not work around it.
+   - Any other code (a kill gives 137): INCONCLUSIVE. The gate did not
+     finish; say so and show the last lines of its output. The same holds
+     for an exit 1 with no `PREFLIGHT:` bottom line (a Python traceback):
+     the gate crashed, it found nothing.
 6. Point at the run directory the script printed (`report in:`):
    `verdict.txt`, `timings.txt` and the raw tool outputs are the evidence
    record of what was tested.
@@ -90,7 +96,10 @@ HTML, Perl, SQL..., or a best-effort file semgrep could only partly
 parse). The build and the tests
 run the repository's own code with the user's rights; `PREFLIGHT_SANDBOX=1`
 runs them in a macOS sandbox that can only write to temporary directories
-(off by default: some honest tests fail in it).
+(off by default: some honest tests fail in it). One exception to "a caveat,
+not a veto": when the Maven build, its tests and the Java security tests
+are all NOT POSSIBLE, or Maven shows a sandboxed session, the "Java
+coverage floor" row makes the verdict INCONCLUSIVE.
 
 Name these gaps out loud, because they are otherwise silent: without
 `pytest` and `bandit` installed, those rows read NOT POSSIBLE; a Semgrep

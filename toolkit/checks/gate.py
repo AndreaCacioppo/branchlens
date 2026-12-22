@@ -98,20 +98,53 @@ DEPENDENCY_FILE_PREFIXES = ("requirements",)
 # PLACEHOLDER_RE below to keep test fixtures from blocking the gate.
 SECRET_PATTERNS = (
     ("private key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
-    ("AWS access key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    # AKIA: a long-term key id; ASIA: a temporary one; A3T...: an older form
+    ("AWS access key",
+     re.compile(r"\b(?:AKIA|ASIA|A3T[A-Z0-9])[0-9A-Z]{16}\b")),
     ("GitHub token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b")),
+    ("GitHub fine-grained token",
+     re.compile(r"\bgithub_pat_[A-Za-z0-9_]{22,255}")),
+    ("npm token", re.compile(r"\bnpm_[A-Za-z0-9]{36}\b")),
     ("GitLab token", re.compile(r"\bglpat-[A-Za-z0-9_\-]{20,}\b")),
     ("Slack token", re.compile(r"\bxox[baprs]-[A-Za-z0-9\-]{10,}\b")),
     ("API key (sk-...)", re.compile(r"\bsk-[A-Za-z0-9_\-]{20,}\b")),
     ("Stripe live key", re.compile(r"\b[sr]k_live_[A-Za-z0-9]{16,}\b")),
     ("Google API key", re.compile(r"\bAIza[0-9A-Za-z_\-]{35}\b")),
     ("JWT", re.compile(r"\beyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}")),
+    # The bounds keep the scan linear (unbounded, a 100k-character run of
+    # letters took 12 s). A URL scheme is shorter than 32 characters, a
+    # user name or password than 256.
     ("credentials in URL",
-     re.compile(r"[a-z][a-z0-9+.\-]*://[^/\s:@]+:[^/\s:@]+@")),
+     re.compile(r"[a-z][a-z0-9+.\-]{0,31}://[^/\s:@]{1,256}:"
+                r"[^/\s:@]{1,256}@")),
     ("hardcoded secret",
-     re.compile(r"(?i)(password|passwd|secret|api[_-]?key)\s*[:=]\s*"
+     re.compile(r"(?i)(password|passwd|secret|token|api[_-]?key)\s*[:=]\s*"
                 r"[\"'][^\"']{8,}[\"']")),
 )
+
+# An AWS secret access key: 40 characters of base64 on a line that names
+# AWS or a secret access key. Group 1 is the key; looks_generated() must
+# accept it, so a git hash (lowercase hex) next to "aws" is not taken for
+# one. The {0,40} bound keeps the scan linear on long lines.
+AWS_SECRET_KEY_RE = re.compile(
+    r"(?i)(?:aws|secret_?access_?key)[^\n]{0,40}?"
+    r"(?<![A-Za-z0-9/+])([A-Za-z0-9/+]{40})(?![A-Za-z0-9/+=])")
+
+# A secret written without quotes, "key=value" or "key: value", as in YAML,
+# .properties, env files and shell. Group 1 is the key word, which must end
+# the key (DB_PASSWORD, spring.datasource.password, auth_token), group 2
+# the value. Applied only to the file types in UNQUOTED_SECRET_LANGUAGES,
+# and the value must pass is_unquoted_secret_value(). Bounded quantifiers
+# keep the scan linear on long lines.
+UNQUOTED_SECRET_RE = re.compile(
+    r"(?i)(password|passwd|pwd|passphrase|secret|token|api[_.\-]?key)"
+    r"[\"']?[ \t]{0,20}[:=][ \t]{0,20}([^\s\"',;()\[\]{}]{1,200})")
+
+# An environment variable's name used as a value (password: DB_PASSWORD).
+ENVIRONMENT_NAME_RE = re.compile(r"^[A-Z][A-Z0-9]*_[A-Z0-9_]+$")
+
+# Punctuation found in passwords but not in plain words or identifiers.
+PASSWORD_PUNCTUATION = "!@#$%^&*+=?"
 EMPTY_DIFF_REASON = (
     "the diff against %s is empty, so nothing was examined. Pass the base "
     "the change will be compared with; on a first publish, with nothing to "
@@ -124,6 +157,28 @@ EMPTY_TREE_BASE = "empty-tree"
 
 # The best-effort row naming the changed code no scanner rule examined.
 UNCOVERED_CODE_AREA = "Code without scanner rules"
+
+# The vetoing row of a Java repository whose code was never built or tested
+# (see check_java_floor). Not in verdict.py's best-effort tier, so a NOT
+# POSSIBLE here makes the verdict INCONCLUSIVE.
+JAVA_FLOOR_AREA = "Java coverage floor"
+SANDBOXED_MAVEN_REASON = (
+    "sandboxed session: run the gate from a terminal. Maven was denied file "
+    "access (Operation not permitted, or a lock under ~/.m2 it could not "
+    "take), so nothing was built or tested")
+NESTED_SANDBOX_REASON = (
+    "PREFLIGHT_SANDBOX=1 could not apply its sandbox: sandbox-exec cannot "
+    "nest inside another sandbox, such as a sandboxed Claude Code session "
+    "(sandbox_apply: Operation not permitted, exit 71). Run the gate from a "
+    "terminal, or without PREFLIGHT_SANDBOX")
+
+# frontend-maven-plugin runs yarn, npm or webpack inside a Java build. When one
+# of its steps fails (often a download), the build is run again with all of
+# them off: compiling and testing the Java code does not need them.
+FRONTEND_PLUGIN = "frontend-maven-plugin"
+FRONTEND_STEPS = (
+    "installnodenpm", "installyarn", "installnodepnpm", "npm", "npx", "yarn",
+    "pnpm", "bun", "bower", "grunt", "gulp", "jspm", "karma", "webpack")
 
 # How each check is named in the progress feed.
 CHECK_LABELS = {
@@ -141,9 +196,11 @@ CHECK_LABELS = {
     "check_python_security_tests": "Python security tests",
 }
 
+# ${VAR} and env(VAR) are references to a value kept elsewhere
+# (token = "${API_TOKEN}", Supabase's auth_token = "env(...)").
 PLACEHOLDER_RE = re.compile(
     r"(?i)(example|sample|placeholder|changeme|change-me|dummy|your[_-]?"
-    r"(key|password|secret|token)|xxxx|\*\*\*|<[^>]*>|\{\{)")
+    r"(key|password|secret|token)|xxxx|\*\*\*|<[^>]*>|\{\{|\$\{|\benv\()")
 
 # What the gate treats as code: every changed file except documentation,
 # data and binaries. Source code and configuration are named by type; a
@@ -266,6 +323,17 @@ UNKNOWN_NO_EXTENSION = "unknown type (no extension)"
 # code_language's answer when the file's bytes decide (see there).
 NEEDS_CONTENT = "needs content"
 WORKFLOW_LANGUAGE = "GitHub Actions workflow"
+
+# The file types (code_language names) where a value after "key=" or "key:"
+# is a literal even without quotes; UNQUOTED_SECRET_RE runs only on them. In
+# program code an unquoted value is an expression (a variable, a call).
+UNQUOTED_SECRET_LANGUAGES = (
+    "YAML config", "Java properties", "env file", "INI config", "TOML config",
+    "config file (.conf)", "systemd unit", "npm config", "pip upload config",
+    SPRING_CONFIG_LANGUAGE, COMPOSE_LANGUAGE, GITLAB_CI_LANGUAGE,
+    WORKFLOW_LANGUAGE, "Shell", "Dockerfile", "Makefile",
+)
+
 # A script without an extension, by the program its #! line names (version
 # digits removed: python3.12 -> python).
 LANGUAGE_BY_INTERPRETER = {
@@ -299,7 +367,9 @@ NOT_UTF8_REASON = "not UTF-8, so semgrep's text rules can miss lines in it"
 # test file (Java, JS and Python test frameworks).
 SKIP_MARKER_RE = re.compile(
     r"@Disabled|@Ignore\b|\.skip\s*\(|\bxit\s*\(|\bxdescribe\s*\(|"
-    r"pytest\.mark\.skip|unittest\.skip")
+    r"pytest\.mark\.skip|unittest\.skip|"
+    # an expected failure: the test runs, but its failure no longer counts
+    r"\bxfail\b|\bexpectedFailure\b")
 
 # Test settings files that decide which tests run, and the keys in them
 # that can leave a test out without deleting or skipping it.
@@ -421,6 +491,126 @@ def run(cmd, cwd=None, timeout=120, log_path=None, env=None,
         with open(log_path, "w", encoding="utf-8") as f:
             f.write(output)
     return code, output
+
+
+def frontend_step_failed(output):
+    """True when Maven stopped at a step of frontend-maven-plugin."""
+    for line in output.splitlines():
+        if "Failed to execute goal" in line and FRONTEND_PLUGIN in line:
+            return True
+    return False
+
+
+def folder_is_writable(path):
+    """Tries to create a file: inside a sandbox the permissions alone do not
+    tell."""
+    try:
+        with tempfile.TemporaryFile(dir=path):
+            return True
+    except OSError:
+        return False
+
+
+def read_test_cases(report_paths):
+    """[(class name, test name, "passed" / "failed" / "skipped")] from
+    JUnit-style reports."""
+    cases = []
+    for report_path in report_paths:
+        root = parse_test_report_xml(report_path)
+        if root is None:
+            continue
+        for case in root.iter("testcase"):
+            result = "passed"
+            for child in case:
+                if child.tag in ("failure", "error"):
+                    result = "failed"
+                elif child.tag == "skipped" and result == "passed":
+                    result = "skipped"
+            cases.append((case.get("classname", ""), case.get("name", "?"),
+                          result))
+    return cases
+
+
+def failed_tests(cases):
+    """The failed ones of read_test_cases(), as a set of (class, test)."""
+    return set((class_name, test_name)
+               for class_name, test_name, result in cases
+               if result == "failed")
+
+
+def is_security_test(class_name):
+    return class_name.endswith("SecurityTest") or ".security." in class_name
+
+
+def surefire_reports(scan_dir):
+    return glob(os.path.join(scan_dir, "**", "target", "surefire-reports",
+                             "*.xml"), recursive=True)
+
+
+def maven_was_sandboxed(output):
+    """True when Maven's output shows a sandboxed session: a file access
+    the system refused ("Operation not permitted"), or a lock under ~/.m2
+    that Maven could not take. Substring tests only, so a huge line stays
+    fast."""
+    if "Operation not permitted" in output:
+        return True
+    for line in output.splitlines():
+        lowered = line.lower()
+        if ".m2" not in lowered or "lock" not in lowered:
+            continue
+        for failure_word in ("failed", "could not", "cannot", "unable"):
+            if failure_word in lowered:
+                return True
+    return False
+
+
+def sandbox_exec_failed(command, code, output):
+    """True when command was wrapped in sandbox-exec and sandbox-exec itself
+    failed: inside another sandbox it prints "sandbox_apply: Operation not
+    permitted" and exits 71 without running the command."""
+    if not command or command[0] != "sandbox-exec":
+        return False
+    return code == 71 or "sandbox_apply" in output
+
+
+def maven_sandbox_reason(command, code, output):
+    """The reason to record when a sandbox kept Maven from running, or
+    None."""
+    if sandbox_exec_failed(command, code, output):
+        return NESTED_SANDBOX_REASON
+    if maven_was_sandboxed(output):
+        return SANDBOXED_MAVEN_REASON
+    return None
+
+
+def looks_generated(value):
+    """True when value mixes upper and lower case letters and digits, the
+    shape of a generated key (a git hash is lowercase hex)."""
+    has_upper = any(char.isupper() for char in value)
+    has_lower = any(char.islower() for char in value)
+    has_digit = any(char.isdigit() for char in value)
+    return has_upper and has_lower and has_digit
+
+
+def is_unquoted_secret_value(value):
+    """True when the value of an unquoted "key=value" looks like a real
+    secret: 8 characters or more, not a reference, a path or a placeholder,
+    and with a digit, mixed case or password punctuation."""
+    if len(value) < 8:
+        return False
+    # $VAR, ${VAR}, %VAR%, <your-key>, {{ var }}, a YAML tag (!vault), anchor
+    # or alias (&x, *x), "==" in a comparison, and paths (~/x, /x, ./x)
+    if value[0] in "$%<{!&*=~/.":
+        return False
+    if "://" in value or PLACEHOLDER_RE.search(value):
+        return False
+    if ENVIRONMENT_NAME_RE.match(value) or value.isdigit():
+        return False
+    has_digit = any(char.isdigit() for char in value)
+    has_upper = any(char.isupper() for char in value)
+    has_lower = any(char.islower() for char in value)
+    has_punctuation = any(char in PASSWORD_PUNCTUATION for char in value)
+    return has_digit or has_punctuation or (has_upper and has_lower)
 
 
 def new_by_multiset(head_findings, base_findings):
@@ -713,6 +903,8 @@ class Gate:
         # (Maven build, pytest); made lazily, at most once per run.
         self.export_attempted = False
         self.export_dir = None
+        # (reason, Maven log) when a sandbox kept Maven from running, or None
+        self.maven_sandbox = None
         # (step name, seconds) for timings.txt
         self.timings = []
 
@@ -975,9 +1167,11 @@ class Gate:
         else:
             self.clean(area, "%d exceptions" % total, "all valid")
 
-    def find_secret(self, content):
+    def find_secret(self, content, path=None):
         """(pattern name, matched text) for the first real secret on a
-        line, or None."""
+        line, or None. path: the file the line comes from, or None for a
+        commit message; the unquoted rule runs on commit messages and on the
+        file types in UNQUOTED_SECRET_LANGUAGES."""
         for name, pattern in SECRET_PATTERNS:
             # every match, not just the first: a placeholder earlier on the
             # line must not hide a real secret later on it
@@ -987,6 +1181,15 @@ class Gate:
                 # real secret
                 if not PLACEHOLDER_RE.search(match.group(0)):
                     return name, match.group(0)
+        for match in AWS_SECRET_KEY_RE.finditer(content):
+            if looks_generated(match.group(1)) \
+                    and not PLACEHOLDER_RE.search(match.group(0)):
+                return "AWS secret access key", match.group(0)
+        if path is None \
+                or code_language(path) in UNQUOTED_SECRET_LANGUAGES:
+            for match in UNQUOTED_SECRET_RE.finditer(content):
+                if is_unquoted_secret_value(match.group(2)):
+                    return "unquoted secret in configuration", match.group(0)
         return None
 
     def check_secrets(self):
@@ -1002,7 +1205,7 @@ class Gate:
         added_count = 0
         for current_file, content in added_lines(self.diff_text):
             added_count += 1
-            hit = self.find_secret(content)
+            hit = self.find_secret(content, current_file)
             if hit:
                 seen_secrets.add(hit[1])
                 # never copy the secret itself into the report
@@ -1027,7 +1230,7 @@ class Gate:
                 block = block[len("commit:"):]
             commit, _newline, patch = block.partition("\n")
             for current_file, content in added_lines(patch):
-                hit = self.find_secret(content)
+                hit = self.find_secret(content, current_file)
                 if hit and hit[1] not in seen_secrets:
                     seen_secrets.add(hit[1])
                     history_hits.append(
@@ -1666,6 +1869,10 @@ class Gate:
                               % ", ".join(changed_deps))
             return
 
+        # the scans ("head", "base") that ran on trivy's cached
+        # vulnerability database because updating it failed
+        cached_database = []
+
         def list_dep_files(ref):
             code, output = git(self.repo, "ls-tree", "-r", "-z", "--name-only",
                                ref)
@@ -1697,6 +1904,8 @@ class Gate:
                                                           "-attempt1.log"))
                 code, _ = run(cmd + ["--skip-db-update"], cwd=dest,
                               timeout=SCAN_TIMEOUT, log_path=log_path)
+                if code == 0:
+                    cached_database.append(label)
             if code != 0:
                 return None
             with open(json_path, encoding="utf-8") as f:
@@ -1731,6 +1940,11 @@ class Gate:
         scope = "%d dependency files" % len(changed_deps)
         suffix = (" (%d suppressed by exceptions.txt)" % suppressed
                   if suppressed else "")
+        if cached_database:
+            suffix += ("; trivy could not update its vulnerability database "
+                       "and used its cached copy (--skip-db-update), which "
+                       "may miss recent advisories: see "
+                       "trivy-%s-attempt1.log" % cached_database[0])
         if new_findings:
             # UNKNOWN blocks too: a severity nobody classified yet must not
             # slide through as if it were low
@@ -1922,13 +2136,18 @@ class Gate:
         .gitattributes cannot mark failing tests export-ignore and drop
         them from the run. Symlinks and submodules are left out and counted
         in a note."""
-        if self.export_attempted:
-            return self.export_dir
-        self.export_attempted = True
-        scan_dir = os.path.join(self.tmp_dir, "scan")
+        if not self.export_attempted:
+            self.export_attempted = True
+            self.export_dir = self.export_tree(self.head_ref, "scan")
+        return self.export_dir
+
+    def export_tree(self, ref, folder_name):
+        """Writes the files of one commit under the temporary directory. See
+        export_head_tree."""
+        scan_dir = os.path.join(self.tmp_dir, folder_name)
         os.makedirs(scan_dir, exist_ok=True)
         code, listing = git(self.repo, "ls-tree", "-r", "-z", "--full-tree",
-                            self.head_ref, timeout=300)
+                            ref, timeout=300)
         if code != 0:
             return None
         files = []       # (path, object id, executable)
@@ -1961,7 +2180,6 @@ class Gate:
         if left_out:
             self.note("the build/test export leaves out %d symlink(s) or "
                       "submodule(s)" % left_out)
-        self.export_dir = scan_dir
         return scan_dir
 
     def repo_code_command(self, cmd):
@@ -2001,13 +2219,101 @@ class Gate:
                    % (subpaths(writable), subpaths(protected)))
         return ["sandbox-exec", "-p", profile] + cmd
 
+    def prepare_maven(self):
+        """Returns (command, environment). Java gets a temporary folder
+        inside the gate's own, and opens no window. In a sandboxed session
+        ~/.m2 cannot be written: Maven then reads it and writes new files to
+        a temporary repository (Maven 3.9 or newer)."""
+        command = ["mvn", "-B"]
+        java_tmp = os.path.join(self.tmp_dir, "java-tmp")
+        os.makedirs(java_tmp, exist_ok=True)
+        environment = dict(os.environ)
+        environment["JAVA_TOOL_OPTIONS"] = " ".join([
+            environment.get("JAVA_TOOL_OPTIONS", ""),
+            "-Djava.io.tmpdir=" + java_tmp,
+            "-Djava.awt.headless=true"]).strip()
+        cache = os.path.join(os.path.expanduser("~"), ".m2", "repository")
+        if os.path.isdir(cache) and not folder_is_writable(cache):
+            command += [
+                "-Dmaven.repo.local=" + os.path.join(self.tmp_dir, "m2"),
+                "-Dmaven.repo.local.tail=" + cache]
+            self.note("~/.m2 is read-only here: Maven wrote new files to a "
+                      "temporary folder")
+        return command, environment
+
+    def java_failures_at_base(self, maven, environment):
+        """The tests that fail on the commit the change starts from, as a set
+        of (class name, test name), or None when it could not be tested. The
+        whole suite runs: some tests pass or fail depending on the ones that
+        ran before them."""
+        if not self.fork_commit \
+                or not self.file_exists_at(self.fork_commit, "pom.xml"):
+            return None
+        scan_dir = self.export_tree(self.fork_commit, "scan-base")
+        if scan_dir is None:
+            return None
+        command = self.repo_code_command(maven + ["clean", "test"])
+        run(command, kill_leftovers=True, cwd=scan_dir, env=environment,
+            timeout=TEST_TIMEOUT,
+            log_path=os.path.join(self.run_dir, "mvn-test-base.log"))
+        cases = read_test_cases(surefire_reports(scan_dir))
+        return failed_tests(cases) if cases else None
+
+    def split_failures(self, failed, failed_at_base, log_name):
+        """(new failures, failures the base has too), both sorted. When the
+        base could not be tested every failure counts as new. A note names
+        the old ones."""
+        if failed_at_base is None:
+            if failed:
+                self.note("the failing tests could not be compared with the "
+                          "base (see %s): all of them count as new"
+                          % log_name)
+            return sorted(failed), []
+        new = sorted(failed - failed_at_base)
+        old = sorted(failed & failed_at_base)
+        if old:
+            names = ["%s.%s" % case for case in old]
+            self.note("%d test(s) already fail before this change, so they "
+                      "do not block: %s%s"
+                      % (len(old), ", ".join(names[:20]),
+                         " ..." if len(names) > 20 else ""))
+        return new, old
+
     def check_build_and_tests(self):
+        """The Maven rows, then the Java coverage floor over them."""
+        first_row = len(self.rows)
+        self.run_maven_build_and_tests()
+        self.check_java_floor(self.rows[first_row:])
+
+    def check_java_floor(self, maven_rows):
+        """Adds a vetoing NOT POSSIBLE row when Maven's output showed a
+        sandboxed session, or when the build, the tests and the Java
+        security tests are all NOT POSSIBLE: a Java repository none of whose
+        code was built or tested ends INCONCLUSIVE, never PASSED."""
+        if self.maven_sandbox:
+            reason, log_name = self.maven_sandbox
+            self.not_possible(JAVA_FLOOR_AREA, reason, log_name)
+            return
+        if len(maven_rows) != 3:
+            return  # every path records the three rows; this is a guard
+        for row in maven_rows:
+            if row[1] != "NOT POSSIBLE":
+                return
+        build_reason = maven_rows[0][3]
+        self.not_possible(JAVA_FLOOR_AREA,
+                          "the repository has a pom.xml, but neither its "
+                          "build nor its tests could run (%s): none of its "
+                          "Java code was built or tested" % build_reason,
+                          maven_rows[0][8])
+
+    def run_maven_build_and_tests(self):
         """Best-effort tier. The build runs on an export of HEAD (git
         archive), never on the working tree. A compilation error in the code
         blocks; a toolchain/environment failure becomes NOT POSSIBLE, which
         verdict.py reports loudly WITHOUT vetoing the whole run — that
         distinction is the main reason this gate can actually complete on
-        machines that cannot build the full platform."""
+        machines that cannot build the full platform. Exceptions: see
+        check_java_floor."""
         build_area = "Backend build (Maven)"
         tests_area = "Backend tests (Surefire)"
         security_area = "Java security tests"
@@ -2031,10 +2337,26 @@ class Gate:
         build_log = os.path.join(self.run_dir, "mvn-build.log")
         # test-compile, not compile: a change that breaks the TEST sources
         # must fail here as a compilation error, not later as "no report"
-        code, output = run(self.repo_code_command(
-                               ["mvn", "-B", "clean", "test-compile"]),
-                           kill_leftovers=True, cwd=scan_dir,
-                           timeout=BUILD_TIMEOUT, log_path=build_log)
+        maven, environment = self.prepare_maven()
+        build_command = self.repo_code_command(
+            maven + ["clean", "test-compile"])
+        code, output = run(build_command, kill_leftovers=True, cwd=scan_dir,
+                           timeout=BUILD_TIMEOUT, log_path=build_log,
+                           env=environment)
+        frontend_note = ""
+        if code and frontend_step_failed(output):
+            shutil.move(build_log, os.path.join(self.run_dir,
+                                                "mvn-build-frontend.log"))
+            self.note("a frontend step of the Maven build failed "
+                      "(mvn-build-frontend.log): the Java code was built "
+                      "and tested without the web pages")
+            frontend_note = ", frontend steps skipped"
+            maven += ["-Dskip.%s=true" % step for step in FRONTEND_STEPS]
+            build_command = self.repo_code_command(
+                maven + ["clean", "test-compile"])
+            code, output = run(build_command, kill_leftovers=True,
+                               cwd=scan_dir, timeout=BUILD_TIMEOUT,
+                               log_path=build_log, env=environment)
         if code is None:
             self.not_possible(build_area,
                               "build did not finish within %ds "
@@ -2050,6 +2372,10 @@ class Gate:
                 self.blocked(build_area, "full export of HEAD",
                              "compilation failed", "high", "0/1/0/0",
                              "mvn-build.log")
+            elif maven_sandbox_reason(build_command, code, output):
+                reason = maven_sandbox_reason(build_command, code, output)
+                self.maven_sandbox = (reason, "mvn-build.log")
+                self.not_possible(build_area, reason, "mvn-build.log")
             else:
                 # the build broke before the compiler saw the code (a plugin
                 # download, a toolchain problem): the machine cannot judge
@@ -2062,12 +2388,13 @@ class Gate:
                 self.not_possible(area, "the build did not succeed")
             return
         self.clean(build_area, "full export of HEAD",
-                   "compilation succeeded", "mvn-build.log")
+                   "compilation succeeded" + frontend_note, "mvn-build.log")
 
         test_log = os.path.join(self.run_dir, "mvn-test.log")
-        code, output = run(self.repo_code_command(["mvn", "-B", "test"]),
-                           kill_leftovers=True, cwd=scan_dir,
-                           timeout=TEST_TIMEOUT, log_path=test_log)
+        test_command = self.repo_code_command(maven + ["test"])
+        code, output = run(test_command, kill_leftovers=True, cwd=scan_dir,
+                           timeout=TEST_TIMEOUT, log_path=test_log,
+                           env=environment)
         if code is None:
             self.not_possible(tests_area,
                               "tests did not finish within %ds "
@@ -2076,45 +2403,26 @@ class Gate:
             self.not_possible(security_area, "the tests did not run")
             return
 
-        total = failures = skipped = 0
-        failed_names = []
-        security_total = security_failed = 0
-        report_paths = glob(os.path.join(scan_dir, "**",
-                                         "target", "surefire-reports",
-                                         "*.xml"), recursive=True)
-        for report_path in report_paths:
-            suite = parse_test_report_xml(report_path)
-            if suite is None:
-                continue
-            for case in suite.iter("testcase"):
-                classname = case.get("classname", "")
-                total += 1
-                if classname.endswith("SecurityTest") \
-                        or ".security." in classname:
-                    security_total += 1
-                failed = any(child.tag in ("failure", "error")
-                             for child in case)
-                if failed:
-                    failures += 1
-                    failed_names.append("%s.%s" % (classname,
-                                                   case.get("name", "?")))
-                    if classname.endswith("SecurityTest") \
-                            or ".security." in classname:
-                        security_failed += 1
-                elif any(child.tag == "skipped" for child in case):
-                    skipped += 1
+        cases = read_test_cases(surefire_reports(scan_dir))
+        total = len(cases)
+        skipped = sum(1 for case in cases if case[2] == "skipped")
+        security_total = sum(1 for case in cases if is_security_test(case[0]))
+        failed = failed_tests(cases)
         if code != 0 and "COMPILATION ERROR" in output:
             self.blocked(tests_area, "test sources", "test compilation failed",
                          "high", "0/1/0/0", "mvn-test.log")
             self.not_possible(security_area, "the tests did not compile")
             return
         if total == 0:
-            self.not_possible(tests_area, "mvn test produced no test report",
-                              "mvn-test.log")
+            reason = "mvn test produced no test report"
+            if code != 0 and maven_sandbox_reason(test_command, code, output):
+                reason = maven_sandbox_reason(test_command, code, output)
+                self.maven_sandbox = (reason, "mvn-test.log")
+            self.not_possible(tests_area, reason, "mvn-test.log")
             self.not_possible(security_area, "the tests did not run")
             return
         scope = "%d test methods" % total
-        if code != 0 and not failures:
+        if code != 0 and not failed:
             # mvn failed but no test in the reports did: some module
             # stopped before its tests ran
             self.record(tests_area, "PARTIAL", scope,
@@ -2124,15 +2432,29 @@ class Gate:
                         "none", "0/0/0/0", "no", "mvn-test.log")
             self.not_possible(security_area, "not every module's tests ran")
             return
-        if failures:
-            listed = ", ".join(failed_names[:5])
+        failed_at_base = set()
+        if failed:
+            failed_at_base = self.java_failures_at_base(maven, environment)
+        new_failures, old_failures = self.split_failures(
+            failed, failed_at_base, "mvn-test-base.log")
+        passed_text = "%d passed, %d skipped" % (
+            total - skipped - len(failed), skipped)
+        if old_failures:
+            passed_text += ", %d already failing before this change" % len(
+                old_failures)
+        if new_failures:
+            listed = ", ".join("%s.%s" % case for case in new_failures[:5])
             self.blocked(tests_area, scope,
-                         "%d failing test(s): %s" % (failures, listed),
-                         "high", "0/%d/0/0" % failures, "mvn-test.log")
+                         "%d failing test(s): %s" % (len(new_failures),
+                                                     listed),
+                         "high", "0/%d/0/0" % len(new_failures),
+                         "mvn-test.log")
         else:
-            self.clean(tests_area, scope,
-                       "%d passed, %d skipped" % (total - skipped, skipped),
-                       "mvn-test.log")
+            self.clean(tests_area, scope, passed_text, "mvn-test.log")
+        security_failed = sum(1 for case in new_failures
+                              if is_security_test(case[0]))
+        security_old = sum(1 for case in old_failures
+                           if is_security_test(case[0]))
         if security_total == 0:
             self.not_applicable(security_area,
                                 "no test class named *SecurityTest or in a "
@@ -2141,6 +2463,13 @@ class Gate:
             self.blocked(security_area, "%d security tests" % security_total,
                          "%d failing security test(s)" % security_failed,
                          "high", "0/%d/0/0" % security_failed, "mvn-test.log")
+        elif security_old:
+            self.record(security_area, "PARTIAL",
+                        "%d security tests" % security_total,
+                        "%d security test(s) already failed before this "
+                        "change" % security_old,
+                        "%d passed" % (security_total - security_old),
+                        "none", "0/0/0/0", "no", "mvn-test.log")
         else:
             self.clean(security_area, "%d security tests" % security_total,
                        "all passed", "mvn-test.log")
@@ -2172,9 +2501,10 @@ class Gate:
         probe_code, _ = run([sys.executable, "-m", "pytest", "--version"],
                             timeout=60)
         if probe_code != 0:
-            self.not_possible(area, "pytest absent for %s (pip install "
-                              "pytest) and the repository has %d Python "
-                              "test file(s)"
+            self.not_possible(area, "pytest absent for %s (in the toolkit "
+                              "folder: uv venv .venv && uv pip install "
+                              "--python .venv/bin/python3 pytest) and the "
+                              "repository has %d Python test file(s)"
                               % (os.path.basename(sys.executable),
                                  len(test_files)))
             return
@@ -2188,18 +2518,20 @@ class Gate:
         scratch_report = os.path.join(self.tmp_dir, "pytest-report.xml")
         report_path = os.path.join(self.run_dir, "pytest-report.xml")
         test_log = os.path.join(self.run_dir, "pytest.log")
-        code, output = run(
-            self.repo_code_command(
-                [sys.executable, "-m", "pytest", "-q", "--color=no",
-                 "--junit-xml=" + scratch_report]),
-            kill_leftovers=True, cwd=scan_dir, timeout=TEST_TIMEOUT,
-            log_path=test_log)
+        test_command = self.repo_code_command(
+            [sys.executable, "-m", "pytest", "-q", "--color=no",
+             "--junit-xml=" + scratch_report])
+        code, output = run(test_command, kill_leftovers=True, cwd=scan_dir,
+                           timeout=TEST_TIMEOUT, log_path=test_log)
         if os.path.isfile(scratch_report):
             shutil.copyfile(scratch_report, report_path)
         if code is None:
             self.not_possible(area, "tests did not finish within %ds "
                               "(PREFLIGHT_TEST_TIMEOUT raises it)"
                               % TEST_TIMEOUT, "pytest.log")
+            return
+        if sandbox_exec_failed(test_command, code, output):
+            self.not_possible(area, NESTED_SANDBOX_REASON, "pytest.log")
             return
         # exit 5 also means "every module was skipped at import"; those
         # skips are in the report, and then it is read like any other run
@@ -2227,27 +2559,13 @@ class Gate:
                               "pytest.log")
             return
 
-        total = failures = skipped = 0
-        failed_names = []
-        ran_classnames = set()
-        if os.path.isfile(report_path):
-            root = parse_test_report_xml(report_path)
-            if root is not None:
-                for case in root.iter("testcase"):
-                    total += 1
-                    # a module skipped whole (importorskip at the top) is
-                    # reported with an empty classname and the module as name
-                    ran_classnames.add(case.get("classname", "")
-                                       or case.get("name", ""))
-                    failed = any(child.tag in ("failure", "error")
-                                 for child in case)
-                    if failed:
-                        failures += 1
-                        failed_names.append("%s::%s"
-                                            % (case.get("classname", "?"),
-                                               case.get("name", "?")))
-                    elif any(child.tag == "skipped" for child in case):
-                        skipped += 1
+        cases = read_test_cases([report_path])
+        total = len(cases)
+        skipped = sum(1 for case in cases if case[2] == "skipped")
+        failed = failed_tests(cases)
+        # a module skipped whole (importorskip at the top) is reported with
+        # an empty classname and the module as name
+        ran_classnames = set(case[0] or case[1] for case in cases)
         if total == 0:
             # exit code says tests ran but the report is unreadable: fall
             # back to the exit code alone, never to silence
@@ -2260,16 +2578,45 @@ class Gate:
                                   "report", "pytest.log")
             return
         scope = "%d test methods" % total
-        if failures:
+        failed_at_base = self.pytest_failures_at_base() if failed else set()
+        new_failures, old_failures = self.split_failures(
+            failed, failed_at_base, "pytest-base.log")
+        failed_names = ["%s::%s" % case for case in new_failures]
+        passed_text = "%d passed, %d skipped" % (
+            total - skipped - len(failed), skipped)
+        if old_failures:
+            passed_text += ", %d already failing before this change" % len(
+                old_failures)
+        if new_failures:
             listed = ", ".join(failed_names[:5])
             self.blocked(area, scope,
-                         "%d failing test(s): %s" % (failures, listed),
-                         "high", "0/%d/0/0" % failures, "pytest.log")
+                         "%d failing test(s): %s" % (len(new_failures),
+                                                     listed),
+                         "high", "0/%d/0/0" % len(new_failures), "pytest.log")
         else:
-            self.clean(area, scope,
-                       "%d passed, %d skipped" % (total - skipped, skipped),
-                       "pytest.log")
+            self.clean(area, scope, passed_text, "pytest.log")
         self.pytest_results = {"ran": ran_classnames, "failed": failed_names}
+
+    def pytest_failures_at_base(self):
+        """The tests that fail on the commit the change starts from, as a set
+        of (class name, test name), or None when it could not be tested."""
+        if not self.fork_commit:
+            return None
+        scan_dir = self.export_tree(self.fork_commit, "scan-base")
+        if scan_dir is None:
+            return None
+        report = os.path.join(self.tmp_dir, "pytest-report-base.xml")
+        command = self.repo_code_command(
+            [sys.executable, "-m", "pytest", "-q", "--color=no",
+             "--junit-xml=" + report])
+        code, _output = run(command, kill_leftovers=True, cwd=scan_dir,
+                            timeout=TEST_TIMEOUT,
+                            log_path=os.path.join(self.run_dir,
+                                                  "pytest-base.log"))
+        if code not in (0, 1):
+            return None
+        cases = read_test_cases([report])
+        return failed_tests(cases) if cases else None
 
     def check_python_security_tests(self):
         """Every security-named Python test file of the judged commit must

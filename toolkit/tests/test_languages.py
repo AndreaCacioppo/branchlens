@@ -10,7 +10,8 @@ import sys
 
 import pytest
 
-from helpers import TOOLKIT_DIR, make_repo, run_gate, write
+from helpers import (TOOLKIT_DIR, assert_status, make_repo, rows_story,
+                     run_gate, write)
 
 sys.path.insert(0, os.path.join(TOOLKIT_DIR, "checks"))
 import gate  # noqa: E402
@@ -131,13 +132,13 @@ def test_a_go_only_change_is_named_and_not_counted_as_scanned():
     def change(repo):
         write(repo, "handler.go", GO_HANDLER)
     code, rows, run_dir = run_gate(make_repo({}, change))
-    assert code == 0
+    assert code == 0, rows_story(rows, run_dir)
+    assert_status(rows, SEMGREP, "TESTED", run_dir)
     semgrep = rows[SEMGREP]
-    assert semgrep["status"] == "TESTED"
     assert semgrep["scope"] == "0 code files"
     assert semgrep["outcome"] == "nothing to scan"
+    assert_status(rows, UNCOVERED, "PARTIAL", run_dir)
     uncovered = rows[UNCOVERED]
-    assert uncovered["status"] == "PARTIAL"
     assert uncovered["scope"] == "0 of 1 code files"
     assert "handler.go (Go)" in uncovered["reason"]
     assert uncovered["blocking"] is False
@@ -181,9 +182,9 @@ def test_config_and_unknown_types_are_named_and_binaries_skipped():
         write(repo, "notes.weird", "a text file of a type nobody lists\n")
         write(repo, "weights.weird2", b"\x00\x01\x02binary")
     code, rows, run_dir = run_gate(make_repo({}, change))
-    assert code == 0
+    assert code == 0, rows_story(rows, run_dir)
+    assert_status(rows, UNCOVERED, "PARTIAL", run_dir)
     uncovered = rows[UNCOVERED]
-    assert uncovered["status"] == "PARTIAL"
     assert uncovered["scope"] == "0 of 3 code files"
     for named in ("tool.jl (Julia)", "config/app.yml (YAML config)",
                   "notes.weird (unknown type (.weird))"):
@@ -209,7 +210,7 @@ def test_config_rules_reach_their_files_in_a_gate_run():
     assert "docker-compose.yml:4  [compose-privileged-container]" in text
     assert ("src/main/resources/application.properties:1  "
             "[spring-actuator-exposes-every-endpoint]") in text
-    assert rows[UNCOVERED]["status"] == "NOT APPLICABLE"
+    assert_status(rows, UNCOVERED, "NOT APPLICABLE", run_dir)
 
 
 @needs_semgrep
@@ -218,8 +219,8 @@ def test_documentation_and_data_are_not_listed_as_code():
         write(repo, "docs/guide.md", "# Guide\n")
         write(repo, "data/rows.json", "[1, 2, 3]\n")
     code, rows, run_dir = run_gate(make_repo({}, change))
-    assert code == 0
-    assert rows[UNCOVERED]["status"] == "NOT APPLICABLE"
+    assert code == 0, rows_story(rows, run_dir)
+    assert_status(rows, UNCOVERED, "NOT APPLICABLE", run_dir)
     assert rows[UNCOVERED]["reason"] == \
         "no code or configuration file changed in this diff"
     assert rows[SEMGREP]["outcome"] == "nothing to scan"

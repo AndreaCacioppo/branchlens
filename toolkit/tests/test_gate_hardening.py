@@ -7,12 +7,12 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 import tempfile
 
 import pytest
 
-from helpers import TOOLKIT_DIR, git, make_repo, run_gate, write
+from helpers import (TOOLKIT_DIR, assert_status, git, make_repo,
+                     run_gate, sandbox_exec_works, write)
 
 SEMGREP = "Multi-language analysis (Semgrep)"
 SAFE = "import json\n\n\ndef load(data):\n    return json.loads(data)\n"
@@ -91,9 +91,9 @@ def test_launching_from_inside_the_repository_runs_none_of_its_code():
     assert not os.path.exists(marker)
 
 
-@pytest.mark.skipif(sys.platform != "darwin"
-                    or shutil.which("sandbox-exec") is None,
-                    reason="the sandbox is macOS-only")
+@pytest.mark.skipif(not sandbox_exec_works(),
+                    reason="sandbox-exec cannot apply a profile here (not "
+                    "macOS, or already inside a sandbox)")
 def test_the_repository_tests_can_only_write_temporary_files():
     home_probe = os.path.expanduser("~/.preflight-sandbox-probe")
     temp_probe = os.path.join(tempfile.gettempdir(), "preflight-temp-probe")
@@ -183,8 +183,8 @@ def test_a_symlink_named_like_code_is_not_scanned_as_code():
         (b"100644", b"README.md", b"fixture\n"),
         (b"120000", b"src/alias.py", b"../README.md"),
     ])
-    code, rows, _run_dir = run_gate(repo)
-    assert rows[SEMGREP]["status"] == "TESTED"
+    code, rows, run_dir = run_gate(repo)
+    assert_status(rows, SEMGREP, "TESTED", run_dir)
     assert code == 0
 
 
