@@ -2207,6 +2207,9 @@ var lastLaunchId = null;          // launch_id in the latest /api/state answer
 var serverRestarted = false;      // a later answer came from another server process
 
 var pollTimerId = null;
+var POLL_WAIT_MS = 2000;
+var POLL_MAX_WAIT_MS = 15000;
+var pollWaitMs = POLL_WAIT_MS;
 var pollInFlight = false;
 var footerState = "live";         // "live" | "paused" | "lost"
 
@@ -11707,15 +11710,23 @@ function handleStateFailure(result) {
   }
 }
 
+// The time between two polls when the last answer took answerMs: 2 seconds,
+// or four times a slow answer, so git is busy at most a quarter of the time.
+function pollWaitAfter(answerMs) {
+  return Math.min(Math.max(POLL_WAIT_MS, 4 * answerMs), POLL_MAX_WAIT_MS);
+}
+
 function pollOnce() {
   if (pollInFlight || document.hidden) {
     return;
   }
+  var askedAt = Date.now();
   // The security feed is not polled here: it has its own loop (see
   // pollSecurity), faster while a check started from this page is running.
   pollInFlight = true;
   fetchJson("/api/state", TIMEOUT_STATE_MS).then(function (result) {
     pollInFlight = false;
+    pollWaitMs = pollWaitAfter(Date.now() - askedAt);
     if (document.hidden) {
       return; // tab went to background mid-request: keep the paused footer
     }
@@ -11731,6 +11742,7 @@ function pollOnce() {
     handleNewState(result.body);
   }).catch(function (error) {
     pollInFlight = false;
+    pollWaitMs = pollWaitAfter(Date.now() - askedAt);
     if (!document.hidden) {
       setFooter(footerStateFor(error));
     }
@@ -11739,13 +11751,20 @@ function pollOnce() {
 
 function startPolling() {
   if (pollTimerId === null) {
-    pollTimerId = setInterval(pollOnce, 2000);
+    scheduleNextPoll();
   }
+}
+
+function scheduleNextPoll() {
+  pollTimerId = window.setTimeout(function () {
+    scheduleNextPoll();
+    pollOnce();
+  }, pollWaitMs);
 }
 
 function stopPolling() {
   if (pollTimerId !== null) {
-    clearInterval(pollTimerId);
+    window.clearTimeout(pollTimerId);
     pollTimerId = null;
   }
 }

@@ -10663,6 +10663,80 @@ else
   echo "SKIP: node is not installed, so the extracted lane helpers were not run"
 fi
 
+# --- the page asks /api/state every 2 seconds, or less often when git is slow
+# (four times the last answer, 15 seconds at most). A fake clock and a fake
+# setTimeout drive the real functions, taken out of the page.
+
+python3 - "$PROJECT_DIR/src/branchlens/static/app.html" "$FIXTURE/poll-pace.js" <<'PY'
+import sys
+
+from pagesource import text, function_body
+start = text.index("var pollTimerId = null;")
+source = text[start:text.index("var pollWaitMs = POLL_WAIT_MS;")] + "var pollWaitMs = POLL_WAIT_MS;\n"
+for name in ("pollWaitAfter", "pollOnce", "startPolling", "scheduleNextPoll", "stopPolling"):
+    source += function_body(name) + "\n}\n"
+open(sys.argv[2], "w", encoding="utf-8").write(source)
+PY
+check "poll pace: the polling functions are in the page" $?
+if command -v node > /dev/null 2>&1; then
+  cat >> "$FIXTURE/poll-pace.js" <<'JS'
+var assert = require("assert");
+var now = 0, timers = [], asked = [], answerMs = 0;
+var pollInFlight = false, stateErrorText = null, TIMEOUT_STATE_MS = 8000;
+var document = { hidden: false };
+Date.now = function () { return now; };
+function wake(callback, delay) { timers.push({ at: now + delay, run: callback }); return timers.length; }
+var window = {
+  setTimeout: wake,
+  clearTimeout: function (id) { timers[id - 1].run = function () {}; }
+};
+function setFooter() {}
+function handleNewState() {}
+function handleStateFailure() {}
+// answers after answerMs, through objects that run their callback at once
+function fetchJson() {
+  asked.push(now);
+  return { then: function (callback) {
+    wake(function () { callback({ ok: true, body: {} }); }, answerMs);
+    return { catch: function () {} };
+  } };
+}
+function runUntil(end) {
+  for (;;) {
+    var next = null;
+    timers.forEach(function (timer) {
+      if (!timer.done && timer.at <= end && (next === null || timer.at < next.at)) { next = timer; }
+    });
+    if (next === null) { now = end; return; }
+    next.done = true;
+    now = next.at;
+    next.run();
+  }
+}
+assert.strictEqual(pollWaitAfter(50), 2000);
+assert.strictEqual(pollWaitAfter(1000), 4000);
+assert.strictEqual(pollWaitAfter(8000), 15000);
+answerMs = 50;
+startPolling();
+startPolling(); // a second call must not start a second loop
+runUntil(20000);
+assert.strictEqual(asked.length, 10); // every 2 seconds
+asked = [];
+answerMs = 1000;
+runUntil(60000);
+assert.ok(asked.length >= 9 && asked.length <= 11, "slow answers: " + asked.length + " requests in 40 s");
+stopPolling();
+asked = [];
+runUntil(120000);
+assert.strictEqual(asked.length, 0);
+JS
+  node "$FIXTURE/poll-pace.js" > "$FIXTURE/poll-pace.out" 2>&1
+  check "poll pace: every 2 seconds when git is quick, slower when it is slow, and it stops" $? \
+    "$(tail -5 "$FIXTURE/poll-pace.out")"
+else
+  echo "SKIP: poll pace: node is not installed"
+fi
+
 # ---------------------------------------------------------------- documentation
 
 # Every relative link in the documentation names a file that exists.

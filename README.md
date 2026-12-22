@@ -8,7 +8,8 @@ A vibe coded tool to help you vibe code.
 
 A read-only page that shows what each branch and worktree of a git repository
 changes since it forked from `origin/main`, uncommitted and untracked files
-included. It refreshes by itself. An optional security check judges a branch
+included. It refreshes by itself, every two seconds or less often when git is
+slow. An optional security check judges a branch
 and pushes it when it passes.
 
 Python 3.9+ (standard library only), git 2.31+, macOS or Linux.
